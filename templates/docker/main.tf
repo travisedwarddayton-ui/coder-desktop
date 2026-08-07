@@ -99,12 +99,50 @@ resource "coder_agent" "main" {
     # code-server: browser IDE, served path-based (no wildcard DNS available).
     curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/tmp/code-server
 
-    # Continue: the AI extension, pointed at the local vLLM by default.
-    # Installed before code-server starts so it is present on first open.
-    # code-server resolves extensions from Open VSX, where this is
-    # Continue.continue.
-    /tmp/code-server/bin/code-server --install-extension Continue.continue || \
-      echo "Continue install failed; IDE still usable" >&2
+    # Extensions, installed before code-server starts so they are present on
+    # first open. code-server resolves from Open VSX, not the Microsoft
+    # marketplace; all of these were confirmed to exist there.
+    #
+    # Continue is the AI extension, pointed at the local vLLM below. The
+    # python/jupyter set is what makes a .ipynb actually runnable: without
+    # ms-toolsai.jupyter there is no notebook kernel picker at all, and
+    # without ms-python.python nothing knows which interpreter to offer it.
+    for ext in Continue.continue \
+               ms-python.python \
+               ms-python.debugpy \
+               ms-toolsai.jupyter \
+               ms-toolsai.jupyter-renderers; do
+      /tmp/code-server/bin/code-server --install-extension "$ext" || \
+        echo "extension $ext failed to install; IDE still usable" >&2
+    done
+
+    # A Python environment notebooks can actually attach to.
+    #
+    # Ubuntu marks the system interpreter EXTERNALLY-MANAGED (PEP 668), so
+    # `pip install ipykernel` into it is refused, and a notebook with no
+    # ipykernel anywhere has no kernel to start. A venv fixes both. It lives on
+    # the home volume, so it survives restarts and the download is paid once.
+    if [ ! -x "$HOME/.venvs/dev/bin/python" ]; then
+      python3 -m venv "$HOME/.venvs/dev"
+      "$HOME/.venvs/dev/bin/pip" install -q --upgrade pip
+      "$HOME/.venvs/dev/bin/pip" install -q ipykernel
+      "$HOME/.venvs/dev/bin/python" -m ipykernel install --user \
+        --name dev --display-name "Python (workspace venv)"
+    fi
+
+    # Point the Python extension at that venv so the notebook kernel is
+    # preselected rather than something the developer has to hunt for.
+    # Written once: a developer's own settings are not clobbered on restart.
+    mkdir -p "$HOME/.local/share/code-server/User"
+    if [ ! -f "$HOME/.local/share/code-server/User/settings.json" ]; then
+      cat > "$HOME/.local/share/code-server/User/settings.json" <<'JSONEOF'
+    {
+      "python.defaultInterpreterPath": "/home/coder/.venvs/dev/bin/python",
+      "python.terminal.activateEnvironment": true,
+      "jupyter.askForKernelRestart": false
+    }
+    JSONEOF
+    fi
 
     # http://llm:8000 is the socat forwarder on the workspace network, the only
     # route out of a workspace to this host. contextLength stays under vLLM's

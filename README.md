@@ -375,6 +375,42 @@ reach the lakehouse, PFG, Winin or anything else on the box.
 `contextLength: 20000` and `maxTokens: 4096` mirror the Coder Agents settings
 and stay inside vLLM's `max_model_len` of 24576.
 
+### Python and notebooks
+
+`codercom/enterprise-base:ubuntu` ships `python3` 3.14.4, `pip`, `pipx` and
+`venv`, and nothing else: no node, no go, no rustc, no java. A `.ipynb` in a
+stock workspace cannot run, for two independent reasons, and both had to be
+fixed:
+
+1. **No notebook extensions.** code-server resolves from Open VSX, and only
+   Continue was installed. Without `ms-toolsai.jupyter` there is no kernel
+   picker at all; without `ms-python.python` nothing knows which interpreter to
+   offer. The template now installs `ms-python.python`, `ms-python.debugpy`,
+   `ms-toolsai.jupyter` and `ms-toolsai.jupyter-renderers`, all confirmed
+   present on Open VSX. They pull in their own dependencies (`vscode-python-envs`,
+   `jupyter-keymap`, cell-tags, slideshow).
+2. **No kernel to attach to.** Ubuntu marks the system interpreter
+   `EXTERNALLY-MANAGED` (PEP 668), so `pip install ipykernel` into it is
+   refused outright. The template creates `~/.venvs/dev`, installs `ipykernel`
+   there and registers it as **Python (workspace venv)**, then points
+   `python.defaultInterpreterPath` at it so the notebook kernel is preselected.
+
+The venv lives on the home volume, so it survives restarts and the download is
+paid once per workspace, not per start. The settings file is written only if
+absent, so a developer's own settings are never clobbered.
+
+Verified by starting the registered kernel through `jupyter_client` inside the
+workspace and executing `print(6*7)`, which returned `42`. ipykernel emits a
+warning about running over TCP without encryption; that traffic is loopback
+inside the workspace container, so it is noise here.
+
+For anything beyond Python, add it in the template startup script or bake a
+custom image. Baking is the better answer once this list grows: extensions,
+code-server, `gh` and `ipykernel` are all downloaded at every workspace start
+that lacks a warm home volume.
+
+### Continue role note
+
 The `autocomplete` role is deliberately absent. `qwen3-30b` is
 Qwen3-30B-A3B-Instruct, which is not a fill-in-the-middle model; pointing tab
 completion at it produces confident nonsense mid-line. That role wants a FIM
