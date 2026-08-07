@@ -1,0 +1,16 @@
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "coder.tail944d3b.ts.net:443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://coder:7080"
+        }
+      }
+    }
+  }
+}

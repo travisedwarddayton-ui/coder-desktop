@@ -1,0 +1,128 @@
+# coder-desktop
+
+Self-hosted [Coder](https://coder.com/docs) control plane running in Docker on
+`deathstar`, published to the tailnet as its own node.
+
+**URL:** https://coder.tail944d3b.ts.net (tailnet only, no Funnel)
+**Version deployed:** v2.36.0
+**Location:** `/mnt/projects/dev/coder-desktop`
+
+## What this actually is
+
+Coder is not just a browser IDE. The pieces relevant here:
+
+| Component | Where it runs | Notes |
+|---|---|---|
+| `coderd` control plane | `coder` container | Dashboard, HTTP API, dev URLs, workspace apps, agent registration. Only service that talks to Postgres. |
+| Postgres | `database` container | All state. |
+| `provisionerd` | inside `coderd` | Runs Terraform for template and workspace builds. Bundled by default; external provisioners are a scale/isolation feature not needed here. |
+| Templates | Terraform, `templates/` | Define what a workspace *is*. Plus the Coder Registry of prebuilt modules. |
+| Workspaces | Docker containers on this host | Provisioned by coderd through the mounted docker socket. |
+| Workspace agent | inside each workspace | SSH, port forwarding, liveness, startup scripts. |
+| Coder Agents / Tasks | inside `coderd` | Self-hosted AI coding agents. Agent loop runs in the control plane; the workspace holds no API keys. Model-agnostic, supports OpenAI-compatible base URLs. |
+
+Client access: web dashboard, VS Code Remote, JetBrains Gateway, and
+**Coder Desktop** (the macOS/Windows native app, which is a *client* and needs a
+deployment like this one to connect to; requires coderd v2.20.0+).
+
+## Editions
+
+Community (what runs here) covers unlimited templates, workspaces and users in a
+single org, plus Tasks/Agents and external provisioners. Premium adds RBAC,
+audit logging, multi-organization and workspace proxies.
+
+**AI Gateway requires the separate AI Governance add-on** and is not available on
+this deployment. Coder Agents themselves are.
+
+## Bring up / tear down
+
+```sh
+cd /mnt/projects/dev/coder-desktop
+sudo docker compose --env-file .env up -d
+sudo docker compose --env-file .env ps
+sudo docker compose --env-file .env logs -f coder
+sudo docker compose --env-file .env down          # stop, keep volumes
+```
+
+Volumes `coder-postgres`, `coder-home`, `coder-tailscale` hold all state.
+`down -v` destroys the deployment, including the tailnet node identity.
+
+## First run
+
+Create the initial admin account in the browser at
+https://coder.tail944d3b.ts.net — pick your own credentials, none are seeded.
+
+Then push the workspace template:
+
+```sh
+cd /mnt/projects/dev/coder-desktop
+sudo docker compose --env-file .env exec coder \
+  coder login https://coder.tail944d3b.ts.net
+sudo docker cp templates/docker coder-desktop-coder-1:/tmp/docker-template
+sudo docker compose --env-file .env exec coder \
+  coder templates push docker -d /tmp/docker-template --yes
+```
+
+## Two non-obvious things that will bite you
+
+**1. Agent reachability.** The agent bootstrap script bakes in
+`CODER_ACCESS_URL`, which here is a MagicDNS name a workspace container cannot
+resolve. Left alone, workspaces build but show no terminal, IDEs or apps.
+`templates/docker/main.tf` fixes this by overriding the provider url per
+template:
+
+```hcl
+provider "coder" {
+  url = "http://coder:7080"
+}
+```
+
+and attaching workspace containers to the `coder` docker network. Humans use the
+tailnet URL; agents use the in-network one. Any new template must do the same.
+
+**2. No wildcard access URL.** MagicDNS cannot serve
+`*.coder.tail944d3b.ts.net`, so `CODER_WILDCARD_ACCESS_URL` is empty. Consequence:
+subdomain-based apps and dashboard port-forwarding are unavailable; apps must set
+`subdomain = false` and are served path-based. Most web IDEs work path-based;
+some frameworks that assume they own the host root will not. Getting wildcards
+would mean putting Coder behind a real domain with a wildcard DNS record and
+certificate instead of MagicDNS.
+
+## Tailscale sidecar
+
+The stack joins the tailnet as its own node (`coder`, 100.97.129.115) via a
+`tailscale/tailscale` sidecar, rather than using the host's tailscaled. The
+`deathstar` node's existing serve config (lakehouse UI on :4213 at the root of
+`deathstar.tail944d3b.ts.net`) is deliberately untouched.
+
+Serve config lives in `ts-serve/coder.json`, mounted as a **directory** so
+changes are detected. Regenerate its shape with `tailscale serve status --json`.
+
+Do **not** set `hostname:` on the tailscale service. It writes
+`<own-ip> coder` into that container's `/etc/hosts`, shadowing the `coder`
+service and making the proxy return 502. `TS_HOSTNAME` names the tailnet node.
+
+## Secrets
+
+`.env` (mode 600, gitignored) holds `TS_AUTHKEY` and `POSTGRES_PASSWORD`.
+
+The auth key is reusable + preauthorized, minted from the Tailscale API key in
+`pass tailscale/api-key`, and **expires 2026-11-05**. Because the node's state
+lives in the `coder-tailscale` volume and `TS_AUTH_ONCE=true`, expiry does not
+knock the running node off the tailnet; it only matters if the volume is lost and
+the node must re-register. To mint a replacement:
+
+```sh
+curl -s -u "$(pass tailscale/api-key):" -X POST \
+  https://api.tailscale.com/api/v2/tailnet/-/keys \
+  -H 'Content-Type: application/json' \
+  -d '{"capabilities":{"devices":{"create":{"reusable":true,"ephemeral":false,"preauthorized":true,"tags":[]}}},"expirySeconds":7776000,"description":"coder-desktop tailscale sidecar"}'
+```
+
+## Host-specific values
+
+| Value | Why |
+|---|---|
+| `group_add: "125"` | gid of the `docker` group on this host. Verify with `getent group docker`; coderd cannot provision workspaces if it is wrong. |
+| `127.0.0.1:7080` | coderd published to loopback only. The tailnet is the front door; nothing is on 0.0.0.0. |
+| network name `coder` | Explicit, unprefixed, so templates can attach workspaces to it by literal name. |

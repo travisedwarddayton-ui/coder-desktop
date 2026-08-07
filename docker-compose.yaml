@@ -1,0 +1,106 @@
+# Coder control plane (coderd) + Postgres + a dedicated Tailscale node.
+#
+# Reachable ONLY at https://coder.tail944d3b.ts.net (tailnet).
+# The existing serve config on the `deathstar` node (lakehouse UI :4213) is
+# untouched: this stack joins the tailnet as its own node named `coder`.
+#
+# coderd bundles the provisioner (Terraform), so no separate provisionerd
+# service is needed at this scale.
+# https://coder.com/docs/architecture/architecture
+
+name: coder-desktop
+
+services:
+  database:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: coder
+    volumes:
+      - coder-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coder -d coder"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - coder
+
+  coder:
+    image: ghcr.io/coder/coder:latest
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      # User-facing URL. Also what the agent bootstrap script bakes in by
+      # default -- which is why the workspace template overrides the coder
+      # provider `url` to the in-network http://coder:7080 instead.
+      CODER_ACCESS_URL: "https://coder.tail944d3b.ts.net"
+      CODER_HTTP_ADDRESS: "0.0.0.0:7080"
+      CODER_PG_CONNECTION_URL: "postgresql://coder:${POSTGRES_PASSWORD:?set in .env}@database:5432/coder?sslmode=disable"
+      # MagicDNS cannot serve *.coder.tail944d3b.ts.net, so subdomain apps are
+      # off and path-based apps stay on. See README "Known limitation".
+      CODER_WILDCARD_ACCESS_URL: ""
+      CODER_TELEMETRY_ENABLE: "false"
+    # gid 125 == `docker` group on this host (getent group docker).
+    # Required so coderd can provision workspace containers via the socket.
+    group_add:
+      - "125"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - coder-home:/home/coder
+    # Loopback only. The tailnet is the front door; nothing is published to
+    # 0.0.0.0. Kept for local debugging (curl 127.0.0.1:7080/healthz).
+    ports:
+      - "127.0.0.1:7080:7080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:7080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - coder
+
+  tailscale:
+    image: tailscale/tailscale:latest
+    restart: unless-stopped
+    # NO `hostname: coder` here. It would write "<own-ip> coder" into this
+    # container's /etc/hosts, shadowing the `coder` service and making the
+    # serve proxy 502. TS_HOSTNAME below is what names the tailnet node.
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set in .env}
+      TS_HOSTNAME: coder
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/coder.json
+      TS_AUTH_ONCE: "true"
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: "0.0.0.0:9002"
+    volumes:
+      - coder-tailscale:/var/lib/tailscale
+      # Mounted as a directory, not a single file, so serve-config changes are
+      # picked up. https://tailscale.com/docs/features/containers/docker/docker-params
+      - ./ts-serve:/config:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9002/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - coder
+
+networks:
+  coder:
+    # Explicit name (no compose project prefix) so the workspace template can
+    # attach workspace containers to this same network by literal name.
+    name: coder
+
+volumes:
+  coder-postgres:
+  coder-home:
+  coder-tailscale:
