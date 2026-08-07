@@ -46,6 +46,17 @@ services:
       # off and path-based apps stay on. See README "Known limitation".
       CODER_WILDCARD_ACCESS_URL: ""
       CODER_TELEMETRY_ENABLE: "false"
+      # Security layer 2: GitHub only, no username/password.
+      # coderd's own help calls this "recommended for security".
+      CODER_DISABLE_PASSWORD_AUTH: "true"
+      # Coder's built-in GitHub app, which mandates device flow. With the
+      # default signup policy only the admin may sign up, so this is NOT open
+      # to any GitHub account. To add developers later, set
+      # CODER_OAUTH2_GITHUB_ALLOWED_ORGS and CODER_OAUTH2_GITHUB_ALLOW_SIGNUPS
+      # -- never CODER_OAUTH2_GITHUB_ALLOW_EVERYONE, which is what its name
+      # says it is.
+      CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE: "true"
+      CODER_OAUTH2_GITHUB_ALLOW_EVERYONE: "false"
     # Stable name for the host, so Coder Agents can point at the local vLLM
     # (qwen3-30b on host :8000) as an OpenAI-compatible provider without
     # hardcoding the docker bridge gateway IP, which moves if the network is

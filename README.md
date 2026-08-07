@@ -141,13 +141,34 @@ deleted and re-added, that IP changes and the grant fails **closed**.
 
 Workspaces need no grant: they are docker containers, not tailnet nodes.
 
-### Open decision
+### Layer 2 as configured: GitHub only
 
-The deployment currently offers **both password auth and GitHub** (Coder injects
-a default GitHub OAuth app). `coder server --help` says `--disable-password-auth`
-"is recommended for security". Decide before creating the admin account whether
-developers authenticate via GitHub/OIDC only -- changing it after accounts exist
-is messier.
+`CODER_DISABLE_PASSWORD_AUTH=true`. `/api/v2/users/authmethods` reports
+`password.enabled=false`, `github.enabled=true`. The GitHub device flow is live,
+verified: the callback 307s to `/login/device` and the device endpoint returns
+200.
+
+Coder's built-in GitHub app mandates device flow. Under the default signup
+policy **only the admin may sign up**, so this is not open to any GitHub
+account. `CODER_OAUTH2_GITHUB_ALLOW_EVERYONE` is pinned to `false` explicitly.
+
+**To add developers**, set `CODER_OAUTH2_GITHUB_ALLOWED_ORGS` and
+`CODER_OAUTH2_GITHUB_ALLOW_SIGNUPS`. Never `ALLOW_EVERYONE`. Remember they also
+need adding to `group:devs` in the tailnet policy, or they will not reach the
+login page at all.
+
+**Consider your own GitHub OAuth app.** Coder's docs: "For production
+environments, we strongly recommend that you configure your own GitHub OAuth app
+to ensure that your data is not shared with Coder (the company)." Set
+`CODER_OAUTH2_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` and turn off
+`CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE`.
+
+**Lockout fallback.** Password auth is disabled with no account yet created, so
+if the GitHub flow ever fails there is a direct-to-database escape hatch:
+
+```sh
+sudo docker compose --env-file .env exec coder coder server create-admin-user
+```
 
 ## Restart behaviour
 
