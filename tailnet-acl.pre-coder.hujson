@@ -1,0 +1,120 @@
+// Tailnet policy for realtimedata.ai
+// Goal: a <6 person team that reaches deathstar ONLY, for the LLM API only,
+// and cannot even SEE mars, the MacBook Air, the Note20 or the iPhone.
+//
+// Two non-obvious rules drove this design:
+//
+//   A. Visibility is not the same as reachability. Tailscale shows a user
+//      "all devices that can connect to your device, even if you aren't
+//      permitted to connect to them." So a grant letting TRAVIS reach a
+//      teammate's laptop would make Travis's devices appear in that
+//      teammate's client. That is why grant 1 is scoped to autogroup:self
+//      and NOT to "*".
+//
+//   B. Nothing is tagged, on purpose. Tagging a device removes its user
+//      owner, and Taildrop only works between devices of the same user.
+//      Tagging deathstar would break the Mac -> ~/taildrop-inbox flow.
+//      deathstar is addressed by host alias instead.
+{
+	// ---------------------------------------------------------------------
+	// Who is on the team. An empty group grants nothing, so this file is
+	// safe to apply before anyone is invited.
+	// ---------------------------------------------------------------------
+	"groups": {
+		"group:team": [],
+	},
+
+	// ---------------------------------------------------------------------
+	// deathstar by its stable Tailscale IP. If the node is ever deleted and
+	// re-added this IP changes and the team grant fails CLOSED, not open.
+	// ---------------------------------------------------------------------
+	"hosts": {
+		"deathstar": "100.96.65.107",
+	},
+
+	"grants": [
+		// -----------------------------------------------------------------
+		// 1. Travis reaches every device HE owns, on every port.
+		//    autogroup:owner is REQUIRED: Travis's role is `owner`, and
+		//    autogroup:admin does NOT include the Owner.
+		//    dst is autogroup:self, never "*", per rule A above. The cost is
+		//    that Travis cannot initiate connections to a teammate's laptop.
+		// -----------------------------------------------------------------
+		{
+			"src": ["autogroup:owner", "autogroup:admin"],
+			"dst": ["autogroup:self"],
+			"ip":  ["*"],
+		},
+
+		// -----------------------------------------------------------------
+		// 2. Each teammate reaches their OWN devices and nobody else's.
+		//    This also keeps teammates invisible to each other.
+		// -----------------------------------------------------------------
+		{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+
+		// -----------------------------------------------------------------
+		// 3. The team reaches deathstar on the vLLM OpenAI-compatible API
+		//    ONLY. Serving `qwen3-30b` at http://100.96.65.107:8000/v1
+		//
+		//    Everything else on this box stays denied. deathstar also listens
+		//    on 0.0.0.0 for 445 SMB, 6379 Redis, 27018 Mongo, 7475/7688
+		//    FalkorDB, 8080, 8090 lakehouse, 8112 1VE, 8123 PFG, 8140
+		//    sportsbook LOB. None of those are in this list, deliberately.
+		//    22 is deliberately absent: the team gets no shell.
+		//
+		//    Add 8033 here if you also want them on the qwen-webui chat UI.
+		// -----------------------------------------------------------------
+		{"src": ["group:team"], "dst": ["deathstar"], "ip": ["8000"]},
+
+		// -----------------------------------------------------------------
+		// 4. Exit-node egress for the team. OFF by design. Uncomment only if
+		//    you want teammates routing their internet traffic through here.
+		// -----------------------------------------------------------------
+		// {"src": ["group:team"], "dst": ["autogroup:internet"], "ip": ["*"]},
+	],
+
+	// ---------------------------------------------------------------------
+	// Tailscale SSH. Travis only. `check` forces re-auth on the interval
+	// instead of trusting a device key for 180 days.
+	// The team deliberately gets no ssh rule at all.
+	// ---------------------------------------------------------------------
+	"ssh": [
+		{
+			"action":      "check",
+			"src":         ["autogroup:owner", "autogroup:admin"],
+			"dst":         ["autogroup:self"],
+			"users":       ["autogroup:nonroot", "deathstar"],
+			"checkPeriod": "12h",
+		},
+	],
+
+	// ---------------------------------------------------------------------
+	// Regression tests. These run on every save and REJECT a policy that
+	// would strip Travis's access or expose the other devices.
+	// Once group:team has real emails, add one deny block per teammate:
+	//   {"src": "alice@example.com", "proto": "tcp",
+	//    "accept": ["deathstar:8000"],
+	//    "deny":   ["deathstar:22", "deathstar:6379", "deathstar:27018",
+	//               "deathstar:8140",
+	//               "100.114.49.83:22",   // mars
+	//               "100.103.2.20:22",    // MacBook Air
+	//               "100.120.38.55:22",   // Note20
+	//               "100.107.235.113:22"] // iPhone
+	//   },
+	// ---------------------------------------------------------------------
+	"tests": [
+		{
+			"src":   "travis.dayton@realtimedata.ai",
+			"proto": "tcp",
+			"accept": [
+				"deathstar:22",
+				"deathstar:8000",
+				"deathstar:8140",
+				"100.114.49.83:22", // mars
+				"100.103.2.20:22", // MacBook Air
+				"100.120.38.55:22", // Note20
+				"100.107.235.113:22", // iPhone
+			],
+		},
+	],
+}

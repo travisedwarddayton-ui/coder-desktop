@@ -102,6 +102,53 @@ Do **not** set `hostname:` on the tailscale service. It writes
 `<own-ip> coder` into that container's `/etc/hosts`, shadowing the `coder`
 service and making the proxy return 502. `TS_HOSTNAME` names the tailnet node.
 
+## Access control
+
+Two layers, in this order.
+
+**Layer 1, the tailnet.** A developer must be invited to the tailnet *and* be a
+member of `group:devs`, which is granted `coder:443` and nothing else. Tailnet
+membership alone is not sufficient: `autogroup:member` only grants access to a
+user's own devices, so before this grant existed an invited developer could not
+reach the control plane at all.
+
+**Layer 2, the Coder account.** Reaching the login page gets you a login page.
+Shell into a workspace is `coder ssh <workspace>`, which rides Coder's own
+WireGuard tunnel and authenticates with the **Coder session token** -- not SSH
+keys and not tailnet identity. There is no sshd and no SSH port to firewall, so
+the strength of this layer is the deployment's auth configuration.
+
+The live policy is versioned here as `tailnet-acl.hujson`, with the pre-Coder
+policy kept as `tailnet-acl.pre-coder.hujson` for rollback. Apply with:
+
+```sh
+curl -s -u "$(pass tailscale/api-key):" -X POST \
+  -H 'Content-Type: application/hujson' \
+  --data-binary @tailnet-acl.hujson \
+  https://api.tailscale.com/api/v2/tailnet/-/acl/validate   # validate first
+```
+
+then repeat against `.../acl` (without `/validate`) to apply. Always validate
+first; the policy's own `tests` block runs on save and rejects a policy that
+would strip owner access.
+
+The coder node is deliberately **not tagged**, matching the existing policy's
+rule B. Tagging removes a device's user owner, which would drop it out of
+`autogroup:self` and cut owner access, and would force a re-registration that
+risks the MagicDNS name and its TLS certificate. It is addressed by host alias
+(`coder` -> 100.97.129.115), exactly like `deathstar`. If the node is ever
+deleted and re-added, that IP changes and the grant fails **closed**.
+
+Workspaces need no grant: they are docker containers, not tailnet nodes.
+
+### Open decision
+
+The deployment currently offers **both password auth and GitHub** (Coder injects
+a default GitHub OAuth app). `coder server --help` says `--disable-password-auth`
+"is recommended for security". Decide before creating the admin account whether
+developers authenticate via GitHub/OIDC only -- changing it after accounts exist
+is messier.
+
 ## Restart behaviour
 
 All three services are `restart: unless-stopped`, `docker.service` is enabled at
