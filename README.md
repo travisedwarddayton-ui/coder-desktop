@@ -420,6 +420,38 @@ custom image. Baking is the better answer once this list grows: extensions,
 code-server, `gh` and `ipykernel` are all downloaded at every workspace start
 that lacks a warm home volume.
 
+### Self-service tooling: what a developer can install without asking
+
+Nothing here requires admin approval, and nothing did before. Verified in a
+workspace as the `coder` user: passwordless `sudo`, `pypi.org` 200,
+`registry.npmjs.org` 200. The constraint was never permission.
+
+The constraint is **persistence**. Only `/home/coder` is a volume. Every
+workspace start recreates the container from the image, so `sudo apt install`
+evaporates while anything under `$HOME` survives. A developer who apt-installs a
+toolchain loses it, and it looks like the machine reverted.
+
+So the template biases everything toward `$HOME`:
+
+- **mise** installs to `~/.local/bin` and manages language runtimes at any
+  version without sudo. `mise use -g node@22` is the whole workflow. Verified:
+  node v22.23.2 and npm 10.9.8 installed by a non-root user and available in a
+  fresh shell.
+- **`~/.venvs/dev` is auto-activated** in interactive shells, so a plain
+  `pip install requests` works instead of hitting the PEP 668 refusal. Verified
+  in an interactive shell: `python` resolves to the venv and the install
+  succeeds. A project venv activated afterwards still wins.
+- **`pipx`** for CLI tools, also `$HOME`.
+
+Both `.bashrc` edits are guarded greps, so restarts do not duplicate lines and a
+developer's own edits survive.
+
+What still needs you: system packages that everyone needs, since those belong in
+the image or the startup script rather than in each developer's muscle memory.
+When that list stops changing, bake an image. Today's startup script downloads
+code-server, five extensions, `gh`, `ipykernel` and mise on every cold start,
+and that is the real argument for baking, not the tooling policy.
+
 ### Continue role note
 
 The `autocomplete` role is deliberately absent. `qwen3-30b` is

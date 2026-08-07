@@ -188,6 +188,25 @@ resource "coder_agent" "main" {
     # any other container on the workspace network open this developer's IDE.
     /tmp/code-server/bin/code-server --auth none --bind-addr 127.0.0.1:13337 >/tmp/code-server.log 2>&1 &
 
+    # Self-service toolchains, so nobody has to ask an admin for a language.
+    #
+    # The base image ships python, git, make and gcc and nothing else: no node,
+    # go, rustc or java. mise installs any of them, at any version, into $HOME.
+    # No sudo, and it lives on the home volume, so unlike `sudo apt install` it
+    # survives the workspace restart that recreates this container from the
+    # image. A developer runs `mise use -g node@22` and is done.
+    if [ ! -x "$HOME/.local/bin/mise" ]; then
+      curl -fsSL https://mise.run | sh || echo "mise install failed" >&2
+    fi
+    grep -q 'mise activate' "$HOME/.bashrc" 2>/dev/null || \
+      echo 'eval "$(~/.local/bin/mise activate bash)"' >> "$HOME/.bashrc"
+
+    # Activate the workspace venv in interactive shells, so a plain
+    # `pip install` works instead of hitting the PEP 668 refusal that the
+    # system interpreter gives. A project venv activated afterwards still wins.
+    grep -q '.venvs/dev/bin/activate' "$HOME/.bashrc" 2>/dev/null || \
+      echo '[ -f "$HOME/.venvs/dev/bin/activate" ] && . "$HOME/.venvs/dev/bin/activate"' >> "$HOME/.bashrc"
+
     # gh, for the agent and the developer alike: `gh issue list`, `gh pr view`.
     # Guarded so a workspace still starts if the box is offline or apt is slow.
     if ! command -v gh >/dev/null 2>&1; then
