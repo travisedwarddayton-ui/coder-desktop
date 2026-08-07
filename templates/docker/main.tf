@@ -96,25 +96,74 @@ resource "coder_agent" "main" {
   startup_script = <<-EOT
     set -e
 
-    # code-server: browser IDE, served path-based (no wildcard DNS available).
-    curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/tmp/code-server
+    # THE RULE FOR THIS SCRIPT: everything installs under $HOME.
+    #
+    # /home/coder is the only volume. The container is recreated from the image
+    # on every start, so anything written to /tmp, /usr or /opt is gone after a
+    # stop/start and gets re-downloaded on the next one. Every step below is
+    # guarded on its own artifact, so a cold start is complete and a warm
+    # restart is nearly instant and needs no network.
+    #
+    # Files this script generates for the developer (editor settings, Continue
+    # config, the init hook) are written only when absent. A developer's edits
+    # survive restarts; deleting a file restores the template's version.
+    export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 
-    # Extensions, installed before code-server starts so they are present on
-    # first open. code-server resolves from Open VSX, not the Microsoft
-    # marketplace; all of these were confirmed to exist there.
+    # --- mise: language runtimes and CLI tools, all under $HOME --------------
+    # The base image ships python, git, make and gcc and nothing else: no node,
+    # go, rustc or java. mise installs any of them at any version without sudo,
+    # and unlike `sudo apt install` the result survives a restart.
+    # A developer runs `mise use -g node@22` and is done.
+    if [ ! -x "$HOME/.local/bin/mise" ]; then
+      curl -fsSL https://mise.run | sh || echo "mise install failed" >&2
+    fi
+    grep -q 'mise activate' "$HOME/.bashrc" 2>/dev/null || \
+      echo 'eval "$(~/.local/bin/mise activate bash)"' >> "$HOME/.bashrc"
+
+    # Activate the workspace venv in interactive shells, so a plain
+    # `pip install` works instead of hitting the PEP 668 refusal that the
+    # system interpreter gives. A project venv activated afterwards still wins.
+    grep -q '.venvs/dev/bin/activate' "$HOME/.bashrc" 2>/dev/null || \
+      echo '[ -f "$HOME/.venvs/dev/bin/activate" ] && . "$HOME/.venvs/dev/bin/activate"' >> "$HOME/.bashrc"
+
+    # --- gh ------------------------------------------------------------------
+    # Through mise, not apt. apt puts it in the container, so it was reinstalled
+    # on every start and lost on every stop. mise puts it under $HOME, and gives
+    # a newer version than the distro package.
+    command -v gh >/dev/null 2>&1 || \
+      "$HOME/.local/bin/mise" use -g gh@latest || \
+      echo "gh install failed; workspace still usable" >&2
+    command -v gh >/dev/null 2>&1 && gh auth setup-git || true
+
+    # --- code-server ---------------------------------------------------------
+    # Installed to $HOME/.local, not /tmp, so a restart reuses it instead of
+    # re-downloading. Delete $HOME/.local/bin/code-server to force an upgrade.
+    if [ ! -x "$HOME/.local/bin/code-server" ]; then
+      curl -fsSL https://code-server.dev/install.sh | \
+        sh -s -- --method=standalone --prefix="$HOME/.local"
+    fi
+
+    # Extensions live in $HOME too, so this is a first-boot cost only. The
+    # marker file is what makes a warm restart skip five network round trips.
+    # code-server resolves from Open VSX, not the Microsoft marketplace; all of
+    # these were confirmed to exist there.
     #
     # Continue is the AI extension, pointed at the local vLLM below. The
     # python/jupyter set is what makes a .ipynb actually runnable: without
     # ms-toolsai.jupyter there is no notebook kernel picker at all, and
     # without ms-python.python nothing knows which interpreter to offer it.
-    for ext in Continue.continue \
-               ms-python.python \
-               ms-python.debugpy \
-               ms-toolsai.jupyter \
-               ms-toolsai.jupyter-renderers; do
-      /tmp/code-server/bin/code-server --install-extension "$ext" || \
-        echo "extension $ext failed to install; IDE still usable" >&2
-    done
+    if [ ! -f "$HOME/.local/share/code-server/.extensions-provisioned" ]; then
+      for ext in Continue.continue \
+                 ms-python.python \
+                 ms-python.debugpy \
+                 ms-toolsai.jupyter \
+                 ms-toolsai.jupyter-renderers; do
+        "$HOME/.local/bin/code-server" --install-extension "$ext" || \
+          echo "extension $ext failed to install; IDE still usable" >&2
+      done
+      mkdir -p "$HOME/.local/share/code-server"
+      touch "$HOME/.local/share/code-server/.extensions-provisioned"
+    fi
 
     # A Python environment notebooks can actually attach to.
     #
@@ -165,6 +214,7 @@ resource "coder_agent" "main" {
     # produces confident nonsense mid-line. A FIM model such as Qwen2.5-Coder
     # served alongside it is what that role wants.
     mkdir -p "$HOME/.continue"
+    if [ ! -f "$HOME/.continue/config.yaml" ]; then
     cat > "$HOME/.continue/config.yaml" <<'YAMLEOF'
     name: deathstar-local
     version: 0.0.1
@@ -183,37 +233,39 @@ resource "coder_agent" "main" {
           maxTokens: 4096
           contextLength: 20000
     YAMLEOF
+    fi
 
-    # Bind explicitly to loopback. With --auth none, a 0.0.0.0 bind would let
-    # any other container on the workspace network open this developer's IDE.
-    /tmp/code-server/bin/code-server --auth none --bind-addr 127.0.0.1:13337 >/tmp/code-server.log 2>&1 &
-
-    # Self-service toolchains, so nobody has to ask an admin for a language.
+    # --- the developer's own setup, replayed every start ---------------------
+    # Anything installed with sudo lands in the container, not the volume, so it
+    # is gone after a stop/start. Rather than tell people not to use apt, give
+    # them a script that is replayed on every start. It lives in $HOME, so it
+    # persists, and it turns a hand-made environment into a reproducible one.
+    if [ ! -f "$HOME/.workspace-init.sh" ]; then
+      cat > "$HOME/.workspace-init.sh" <<'INITEOF'
+    #!/usr/bin/env bash
+    # Runs on every workspace start, as you, with passwordless sudo available.
     #
-    # The base image ships python, git, make and gcc and nothing else: no node,
-    # go, rustc or java. mise installs any of them, at any version, into $HOME.
-    # No sudo, and it lives on the home volume, so unlike `sudo apt install` it
-    # survives the workspace restart that recreates this container from the
-    # image. A developer runs `mise use -g node@22` and is done.
-    if [ ! -x "$HOME/.local/bin/mise" ]; then
-      curl -fsSL https://mise.run | sh || echo "mise install failed" >&2
+    # Put anything here that lives OUTSIDE /home/coder and would otherwise be
+    # lost when the workspace restarts. For example:
+    #
+    #   sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+    #
+    # You do NOT need this for anything under $HOME. mise tools, venvs, pipx
+    # installs, editor extensions and your dotfiles already survive restarts.
+    #
+    # Keep it idempotent: it runs again every single start.
+    INITEOF
+      chmod +x "$HOME/.workspace-init.sh"
     fi
-    grep -q 'mise activate' "$HOME/.bashrc" 2>/dev/null || \
-      echo 'eval "$(~/.local/bin/mise activate bash)"' >> "$HOME/.bashrc"
+    "$HOME/.workspace-init.sh" || \
+      echo "~/.workspace-init.sh failed; workspace still usable" >&2
 
-    # Activate the workspace venv in interactive shells, so a plain
-    # `pip install` works instead of hitting the PEP 668 refusal that the
-    # system interpreter gives. A project venv activated afterwards still wins.
-    grep -q '.venvs/dev/bin/activate' "$HOME/.bashrc" 2>/dev/null || \
-      echo '[ -f "$HOME/.venvs/dev/bin/activate" ] && . "$HOME/.venvs/dev/bin/activate"' >> "$HOME/.bashrc"
-
-    # gh, for the agent and the developer alike: `gh issue list`, `gh pr view`.
-    # Guarded so a workspace still starts if the box is offline or apt is slow.
-    if ! command -v gh >/dev/null 2>&1; then
-      sudo apt-get update -qq && sudo apt-get install -y -qq gh || \
-        echo "gh install failed; workspace still usable" >&2
-    fi
-    command -v gh >/dev/null 2>&1 && gh auth setup-git || true
+    # Started last, so the IDE only appears once the environment behind it is
+    # ready. Bound explicitly to loopback: with --auth none, a 0.0.0.0 bind
+    # would let any other container on the workspace network open this
+    # developer's IDE.
+    "$HOME/.local/bin/code-server" --auth none --bind-addr 127.0.0.1:13337 \
+      >"$HOME/.code-server.log" 2>&1 &
   EOT
 
   metadata {
@@ -267,6 +319,19 @@ resource "docker_volume" "home" {
 
 resource "docker_image" "main" {
   name = "codercom/enterprise-base:ubuntu"
+
+  # Without this, deleting a workspace tries to delete the base image, which is
+  # shared with every other workspace on this host. Found by deleting a
+  # throwaway workspace while dev-travis was running:
+  #
+  #   Error: Unable to remove Docker image: conflict: unable to delete
+  #   codercom/enterprise-base:ubuntu (must be forced) - container ... is using
+  #   its referenced image
+  #
+  # The delete build fails and the workspace is left half-removed. Worse, with
+  # no other workspace running it would succeed, and every remaining developer
+  # would re-pull 1.56 GB on their next start.
+  keep_locally = true
 }
 
 resource "docker_container" "workspace" {

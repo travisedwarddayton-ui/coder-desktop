@@ -452,6 +452,69 @@ When that list stops changing, bake an image. Today's startup script downloads
 code-server, five extensions, `gh`, `ipykernel` and mise on every cold start,
 and that is the real argument for baking, not the tooling policy.
 
+### Restart persistence: the contract
+
+**Everything the startup script installs lands under `$HOME`.** `/home/coder` is
+the only volume; the container is recreated from the image on every start, so
+anything written to `/tmp`, `/usr` or `/opt` is gone after a stop/start and
+re-downloaded on the next one. Each step is guarded on its own artifact, so a
+cold start is complete and a warm restart is nearly instant.
+
+What moved to make that true:
+
+- **code-server** installs to `$HOME/.local`, not `/tmp`. Delete
+  `$HOME/.local/bin/code-server` to force an upgrade.
+- **gh** comes from mise, not apt. apt reinstalled it every start and lost it
+  every stop; mise puts it under `$HOME` and gives a newer version (2.97.0
+  against the distro's 2.46.0).
+- **Extensions** are gated behind
+  `$HOME/.local/share/code-server/.extensions-provisioned`, so a warm restart
+  skips five network round trips.
+- **Generated files are written only when absent**: editor settings, the
+  Continue config, and the init hook. A developer's edits survive; deleting a
+  file restores the template's version.
+- **`~/.workspace-init.sh`** is seeded on first boot and replayed on every
+  start. It is the answer for anything that genuinely must live outside
+  `$HOME`, such as `sudo apt-get install postgresql-client`. It turns a
+  hand-made environment into a reproducible one instead of asking people not to
+  use apt.
+
+### Verified on a throwaway workspace
+
+Built `dev-scratch` from nothing, changed it as a developer would, restarted it,
+and checked what survived. `dev-travis` was not touched.
+
+| | |
+|---|---|
+| Cold start, nothing cached | **36s** to agent ready, with code-server, mise, gh 2.97.0, the venv auto-activated, 10 extensions, both kernels, the init hook and the Continue config all present with no manual help |
+| Warm restart | **5s** |
+| Survived the restart | `pandas` 3.0.5, `node` v22.23.2 via mise, `gh`, `~/NOTES.md`, `~/proj/a.py`, the active venv, a hand-edited Continue config, and `jq` reinstalled by the init hook |
+
+The init hook line is the one worth noting: `jq` was installed with `sudo apt`
+into the container, which does not persist, and it was back after the restart
+because the hook replayed it.
+
+### keep_locally, and why the first delete failed
+
+Deleting the throwaway workspace failed:
+
+```
+Error: Unable to remove Docker image: conflict: unable to delete
+codercom/enterprise-base:ubuntu (must be forced) - container ... is using
+its referenced image
+```
+
+Terraform was trying to delete the **shared** base image. `keep_locally = true`
+on `docker_image.main` fixes it, and it matters more than the failed delete
+suggests: with no other workspace running, the destroy would have *succeeded*
+and every remaining developer would re-pull 1.56 GB on their next start.
+
+The catch: `keep_locally` has to be in the Terraform **state** at destroy time,
+not merely in the template. A workspace created before this fix still fails to
+delete. Start it once on the current version to refresh its state, or delete it
+with `{"transition": "delete", "orphan": true}`, which is what cleaned up
+`dev-scratch`. `dev-travis` is in this category until its next restart.
+
 ### Continue role note
 
 The `autocomplete` role is deliberately absent. `qwen3-30b` is
