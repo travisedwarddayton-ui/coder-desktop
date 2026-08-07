@@ -102,6 +102,46 @@ Do **not** set `hostname:` on the tailscale service. It writes
 `<own-ip> coder` into that container's `/etc/hosts`, shadowing the `coder`
 service and making the proxy return 502. `TS_HOSTNAME` names the tailnet node.
 
+## Restart behaviour
+
+All three services are `restart: unless-stopped`, `docker.service` is enabled at
+boot, and docker restores container state from `/var/lib/docker` (the compose
+files are not needed at boot time). Verified by SIGKILLing coderd from the host
+namespace: it came back unattended, `RestartCount` went to 1, the tailnet
+endpoint returned, and the tailnet node kept its IP (100.97.129.115) because
+state lives in the `coder-tailscale` volume with `TS_AUTH_ONCE=true`.
+
+**The one gotcha:** `unless-stopped` means exactly that. If you `docker compose
+down`, `docker stop` or `docker kill` the stack, docker marks it stopped and it
+will **not** come back after a reboot until you `up -d` again. Note that
+`docker kill` counts as a manual stop for this purpose, so it is not a valid way
+to test crash recovery -- kill the process from the host namespace instead:
+
+```sh
+sudo kill -9 "$(sudo docker inspect coder-desktop-coder-1 --format '{{.State.Pid}}')"
+```
+
+A systemd unit calling `docker compose up -d` would make boot start
+unconditional. Not added, because installing one needs `systemctl
+daemon-reload`, which revokes `--gpus` from already-running containers -- and
+`hhem-gate` currently holds a GPU. Do it only in a window where that container
+can be restarted.
+
+## Local LLM
+
+The host runs vLLM serving `qwen3-30b` on `:8000`. From inside the coderd
+container it is reachable at **`http://host.docker.internal:8000/v1`** (verified
+with a real chat completion). Use that as the base URL when adding an
+OpenAI-compatible provider for Coder Agents.
+
+Do not use the bridge gateway IP (`172.18.0.1`) directly; it moves if the
+network is recreated. The `extra_hosts` entry on the coder service is what makes
+the hostname resolve.
+
+Reachable is not the same as configured. Since v2.34 provider config is stored
+in the database and set through the dashboard, not seeded from environment
+variables, so nothing is wired up until the admin account exists.
+
 ## Secrets
 
 `.env` (mode 600, gitignored) holds `TS_AUTHKEY` and `POSTGRES_PASSWORD`.
