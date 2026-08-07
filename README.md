@@ -316,25 +316,69 @@ with everything else. A developer can still fill the disk.
 nothing is shared between developers. `gh auth setup-git` runs at startup so
 plain `git` uses it too.
 
-**Every developer must complete the GitHub device flow before their first
-workspace, and this is not negotiable by editing the template.** Establishing
-that cost three pushes. With the data source deleted, and then with every
-textual trace of it removed, coderd still recorded
-`[{"id": "github"}]` in `template_versions.external_auth_providers` and still
-answered workspace creation with
+**Because this block is present, every developer completes the GitHub device
+flow once before their first workspace.** Until they do, workspace creation
+fails with
 
 ```
 403 External authentication is required to create a workspace with this template.
 ```
 
-The requirement comes from the injected default provider, not from template
-content, and `optional = true` on the data source does not survive the import.
-Since the authorisation is unavoidable, the template takes the token rather than
-leaving developers to run `gh auth login` by hand.
+That is the documented consequence of requiring an external auth provider, and
+it is the price of `gh` working without anyone pasting a token. Drop the data
+source and the two env vars if you would rather developers run `gh auth login`
+themselves.
 
-The flow itself, if a developer is stuck: `GET /api/v2/external-auth/github/device`
+The flow, if a developer is stuck: `GET /api/v2/external-auth/github/device`
 returns a `user_code`, which they enter at <https://github.com/login/device>.
 The dashboard offers the same thing on the workspace creation page.
+
+**Correction, recorded because it was written here as fact for an hour.** An
+earlier version of this README claimed the requirement came from coderd's
+injected default provider rather than from the template, "verified" by deleting
+the block and pushing twice with no change in behaviour. That was wrong, and the
+cause was the `docker cp` trap below: those pushes shipped the original file.
+The requirement does come from the template. Whether `optional = true` survives
+the import is now simply untested; treat it as unknown rather than disproven.
+
+### The docker cp trap that caused it
+
+```sh
+docker cp templates/docker coder-desktop-coder-1:/tmp/docker-template
+```
+
+is only correct the first time. Once `/tmp/docker-template` exists, `docker cp`
+copies the source *into* it, giving `/tmp/docker-template/docker/main.tf` while
+`coder templates push -d /tmp/docker-template` keeps reading the stale
+`/tmp/docker-template/main.tf`. Every push after the first silently republishes
+the first version, and the failure mode is the worst kind: pushes succeed, new
+versions appear, and nothing changes. Always clear the destination first:
+
+```sh
+docker exec coder-desktop-coder-1 rm -rf /tmp/docker-template
+docker cp templates/docker coder-desktop-coder-1:/tmp/docker-template
+docker exec coder-desktop-coder-1 grep -c '<a string you just added>' /tmp/docker-template/main.tf
+```
+
+### The local LLM in code-server
+
+The template installs **Continue** from Open VSX and writes
+`~/.continue/config.yaml` pointing at the local vLLM, so a developer opening
+code-server has working AI chat with no setup.
+
+Workspaces have no route to this host by design, which also cut them off from
+vLLM. Rather than restore the blanket `host.docker.internal` mapping, the
+`llm-proxy` service in `docker-compose.yaml` forwards exactly one TCP port and
+nothing else. Workspaces reach it as `http://llm:8000/v1`; they still cannot
+reach the lakehouse, PFG, Winin or anything else on the box.
+
+`contextLength: 20000` and `maxTokens: 4096` mirror the Coder Agents settings
+and stay inside vLLM's `max_model_len` of 24576.
+
+The `autocomplete` role is deliberately absent. `qwen3-30b` is
+Qwen3-30B-A3B-Instruct, which is not a fill-in-the-middle model; pointing tab
+completion at it produces confident nonsense mid-line. That role wants a FIM
+model such as Qwen2.5-Coder served alongside it.
 
 This is also the answer to giving the coding agent GitHub access. Coder Agents
 has no configurable toolset in this build, so the way to extend it is to put

@@ -87,6 +87,33 @@ services:
       - coder
       - coder-workspaces
 
+  # The one hole punched from workspaces to the host, and it is exactly one
+  # port wide.
+  #
+  # Workspaces deliberately have no host.docker.internal mapping, so they
+  # cannot reach anything on this box. That is the right default, but it also
+  # cut them off from the local vLLM, which developers do want. Rather than
+  # give every workspace a route to every service on the host, this forwards a
+  # single TCP port and nothing else. Workspaces address it as
+  # http://llm:8000/v1 and cannot use it to reach the lakehouse, PFG, Winin or
+  # anything else.
+  llm-proxy:
+    image: alpine/socat:latest
+    restart: unless-stopped
+    command: TCP-LISTEN:8000,fork,reuseaddr TCP:host.docker.internal:8000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8000 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      coder-workspaces:
+        aliases:
+          - llm
+
   tailscale:
     image: tailscale/tailscale:latest
     restart: unless-stopped

@@ -97,9 +97,45 @@ resource "coder_agent" "main" {
     set -e
 
     # code-server: browser IDE, served path-based (no wildcard DNS available).
+    curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/tmp/code-server
+
+    # Continue: the AI extension, pointed at the local vLLM by default.
+    # Installed before code-server starts so it is present on first open.
+    # code-server resolves extensions from Open VSX, where this is
+    # Continue.continue.
+    /tmp/code-server/bin/code-server --install-extension Continue.continue || \
+      echo "Continue install failed; IDE still usable" >&2
+
+    # http://llm:8000 is the socat forwarder on the workspace network, the only
+    # route out of a workspace to this host. contextLength stays under vLLM's
+    # max_model_len of 24576, and maxTokens under what is left after it.
+    #
+    # Deliberately no autocomplete role: qwen3-30b is Qwen3-30B-A3B-Instruct,
+    # which is not a fill-in-the-middle model. Wiring it to tab completion
+    # produces confident nonsense mid-line. A FIM model such as Qwen2.5-Coder
+    # served alongside it is what that role wants.
+    mkdir -p "$HOME/.continue"
+    cat > "$HOME/.continue/config.yaml" <<'YAMLEOF'
+    name: deathstar-local
+    version: 0.0.1
+    schema: v1
+    models:
+      - name: Qwen3 30B (local)
+        provider: openai
+        model: qwen3-30b
+        apiBase: http://llm:8000/v1
+        apiKey: local-vllm-no-auth
+        roles:
+          - chat
+          - edit
+          - apply
+        defaultCompletionOptions:
+          maxTokens: 4096
+          contextLength: 20000
+    YAMLEOF
+
     # Bind explicitly to loopback. With --auth none, a 0.0.0.0 bind would let
     # any other container on the workspace network open this developer's IDE.
-    curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/tmp/code-server
     /tmp/code-server/bin/code-server --auth none --bind-addr 127.0.0.1:13337 >/tmp/code-server.log 2>&1 &
 
     # gh, for the agent and the developer alike: `gh issue list`, `gh pr view`.
