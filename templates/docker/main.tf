@@ -30,6 +30,21 @@ data "coder_workspace_owner" "me" {}
 # The developer authorises this once from the workspace page. The token is held
 # by coderd and injected as an env var below, so it never lands on the
 # workspace disk and is not shared between developers.
+# coderd injects a default GitHub external auth app (device flow), provider id
+# "github", confirmed against the running v2.36.0 binary.
+#
+# Including this block costs nothing here, because the authorisation is NOT
+# optional on this deployment either way. Verified the hard way: with this
+# block deleted and every textual trace of it removed, coderd still recorded
+# [{"id": "github"}] on the template version and still refused workspace
+# creation with 403 "External authentication is required". The requirement
+# comes from the injected default provider, not from template content, and
+# `optional = true` does not survive the template import.
+#
+# So every developer completes the GitHub device flow once before their first
+# workspace. Given that, we may as well take the token: coderd holds it and
+# the agent injects it below, so it never lands on the workspace disk and is
+# never shared between developers.
 data "coder_external_auth" "github" {
   id = "github"
 }

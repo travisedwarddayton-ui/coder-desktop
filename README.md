@@ -311,16 +311,57 @@ with everything else. A developer can still fill the disk.
 
 `data "coder_external_auth" "github"` uses coderd's injected default GitHub app
 (provider id `github`, verified against the v2.36.0 binary, which carries no
-`primary-github` identifier). The developer authorises once from the workspace
-page; coderd holds the token and the agent injects it as `GH_TOKEN` /
-`GITHUB_TOKEN`. Nothing is written to the workspace disk and nothing is shared
-between developers. `gh auth setup-git` runs at startup so plain `git` uses it
-too.
+`primary-github` identifier). coderd holds the token and the agent injects it as
+`GH_TOKEN` / `GITHUB_TOKEN`. Nothing is written to the workspace disk and
+nothing is shared between developers. `gh auth setup-git` runs at startup so
+plain `git` uses it too.
+
+**Every developer must complete the GitHub device flow before their first
+workspace, and this is not negotiable by editing the template.** Establishing
+that cost three pushes. With the data source deleted, and then with every
+textual trace of it removed, coderd still recorded
+`[{"id": "github"}]` in `template_versions.external_auth_providers` and still
+answered workspace creation with
+
+```
+403 External authentication is required to create a workspace with this template.
+```
+
+The requirement comes from the injected default provider, not from template
+content, and `optional = true` on the data source does not survive the import.
+Since the authorisation is unavoidable, the template takes the token rather than
+leaving developers to run `gh auth login` by hand.
+
+The flow itself, if a developer is stuck: `GET /api/v2/external-auth/github/device`
+returns a `user_code`, which they enter at <https://github.com/login/device>.
+The dashboard offers the same thing on the workspace creation page.
 
 This is also the answer to giving the coding agent GitHub access. Coder Agents
 has no configurable toolset in this build, so the way to extend it is to put
 tools in the workspace and let it use the shell: `gh issue list` needs no tool
 schema and costs no context.
+
+### Verified on the first build
+
+`dev-travis`, built 2026-08-07 from this template, checked from inside the
+running container rather than inferred from the config:
+
+| Claim | Result |
+|---|---|
+| Build and agent | `workspace_build` succeeded, agent `ready` |
+| Agent reaches coderd without the host-gateway mapping | `curl http://coder:7080/healthz` returns 200 |
+| Control plane Postgres unreachable | `database` does not resolve (NXDOMAIN) |
+| Host services unreachable | `host.docker.internal` not mapped |
+| Memory ceiling applied | `Memory=4294967296`, `MemorySwap=4294967296` |
+| CPU weight applied | `CpuShares=2048` |
+| Network membership | `coder-workspaces` only |
+| code-server bound to loopback | `LISTEN 127.0.0.1:13337` |
+| gh present | `gh 2.46.0` |
+
+One trap worth recording: the workspace shell's `sh` is dash, which has no
+`/dev/tcp`, so a connectivity probe written as `sh -c '</dev/tcp/host/port'`
+reports **everything** as unreachable and reads like a broken deployment. Use
+`curl`, `getent`, or an explicit `bash -c`.
 
 ### Applying changes
 
