@@ -23,15 +23,77 @@ provider "docker" {}
 data "coder_workspace" "me" {}
 data "coder_workspace_owner" "me" {}
 
+# coderd injects a default GitHub external auth app (device flow). Its provider
+# id is "github" -- confirmed against the running v2.36.0 binary, which carries
+# no "primary-github" identifier.
+#
+# The developer authorises this once from the workspace page. The token is held
+# by coderd and injected as an env var below, so it never lands on the
+# workspace disk and is not shared between developers.
+data "coder_external_auth" "github" {
+  id = "github"
+}
+
+# Sizing is a workspace parameter rather than a template constant so one
+# template serves every developer. Both are mutable: changing them and
+# restarting the workspace resizes it without a rebuild.
+data "coder_parameter" "cpu" {
+  name         = "cpu"
+  display_name = "CPU cores"
+  description  = "Scheduling weight relative to other workspaces. Not a hard cap: an idle box still lets a workspace burst."
+  type         = "number"
+  default      = "2"
+  icon         = "/icon/memory.svg"
+  mutable      = true
+  order        = 1
+  validation {
+    min = 1
+    max = 8
+  }
+}
+
+data "coder_parameter" "memory" {
+  name         = "memory"
+  display_name = "Memory (GiB)"
+  description  = "Hard ceiling. The workspace is OOM-killed at this limit instead of taking the host down with it."
+  type         = "number"
+  default      = "4"
+  icon         = "/icon/memory.svg"
+  mutable      = true
+  order        = 2
+  validation {
+    min = 2
+    max = 16
+  }
+}
+
 resource "coder_agent" "main" {
   arch = "amd64"
   os   = "linux"
 
+  # Injected into the developer's shells by the agent. gh and git both read
+  # these, so no credential ever touches the workspace filesystem.
+  env = {
+    GH_TOKEN     = data.coder_external_auth.github.access_token
+    GITHUB_TOKEN = data.coder_external_auth.github.access_token
+  }
+
   startup_script = <<-EOT
     set -e
+
     # code-server: browser IDE, served path-based (no wildcard DNS available).
+    # Bind explicitly to loopback. With --auth none, a 0.0.0.0 bind would let
+    # any other container on the workspace network open this developer's IDE.
     curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/tmp/code-server
-    /tmp/code-server/bin/code-server --auth none --port 13337 >/tmp/code-server.log 2>&1 &
+    /tmp/code-server/bin/code-server --auth none --bind-addr 127.0.0.1:13337 >/tmp/code-server.log 2>&1 &
+
+    # gh, for the agent and the developer alike: `gh issue list`, `gh pr view`.
+    # Guarded so a workspace still starts if the box is offline or apt is slow.
+    if ! command -v gh >/dev/null 2>&1; then
+      sudo apt-get update -qq && sudo apt-get install -y -qq gh || \
+        echo "gh install failed; workspace still usable" >&2
+    fi
+    command -v gh >/dev/null 2>&1 && gh auth setup-git || true
   EOT
 
   metadata {
@@ -73,6 +135,9 @@ resource "coder_app" "code-server" {
   }
 }
 
+# One volume per workspace, so developers cannot read each other's files.
+# Note this is not disk-quota'd: it shares /var/lib/docker with everything else
+# on the host. See README for the reclaim story.
 resource "docker_volume" "home" {
   name = "coder-${data.coder_workspace.me.id}-home"
   lifecycle {
@@ -89,18 +154,34 @@ resource "docker_container" "workspace" {
   image = docker_image.main.name
   name  = "coder-${data.coder_workspace_owner.me.name}-${lower(data.coder_workspace.me.name)}"
 
-  hostname   = data.coder_workspace.me.name
-  entrypoint = ["sh", "-c", replace(coder_agent.main.init_script, "/localhost|127\\.0\\.0\\.1/", "host.docker.internal")]
+  hostname = data.coder_workspace.me.name
+
+  # No localhost->host.docker.internal rewrite and no host-gateway mapping.
+  # The stock template needs both because the agent calls back to an access URL
+  # on the host; here the coder provider url above is already in-network
+  # (http://coder:7080), so the rewrite was a no-op and the host mapping was
+  # pure attack surface -- it would have given every developer's workspace a
+  # route to every service on this box, vLLM and the lakehouse included.
+  # If an agent ever fails to connect, this comment is the first place to look.
+  entrypoint = ["sh", "-c", coder_agent.main.init_script]
   env        = ["CODER_AGENT_TOKEN=${coder_agent.main.token}"]
 
-  host {
-    host = "host.docker.internal"
-    ip   = "host-gateway"
-  }
+  # Isolation, layer 1: resources.
+  # A hard memory ceiling matters more than it looks on this host. earlyoom
+  # SIGKILLs the heaviest process when the box gets tight, and the heaviest
+  # process is usually vLLM or a GPU job, not the workspace that caused it.
+  # memory_swap is pinned equal to memory because a memory limit alone is
+  # escapable through swap, and this host runs zram.
+  memory      = tonumber(data.coder_parameter.memory.value) * 1024
+  memory_swap = tonumber(data.coder_parameter.memory.value) * 1024
+  cpu_shares  = tonumber(data.coder_parameter.cpu.value) * 1024
 
-  # Join the same network as coderd so `http://coder:7080` resolves.
+  # Isolation, layer 2: network.
+  # Workspaces sit on coder-workspaces, NOT on the coder network. coderd joins
+  # both, so http://coder:7080 still resolves, while the control plane Postgres
+  # stays on coder alone and is unreachable from any workspace.
   networks_advanced {
-    name = "coder"
+    name = "coder-workspaces"
   }
 
   volumes {

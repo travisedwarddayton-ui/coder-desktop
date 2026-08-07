@@ -262,6 +262,78 @@ accordingly, while `/api/v2/ai/providers` and `/api/experimental/chats` answer
 be Community, but that is inference from the gate behaviour, not a documented
 guarantee: the settling test is one real prompt.
 
+## Workspace template
+
+`templates/docker` is the general developer template. One template serves
+everyone; sizing is a workspace parameter, so there is no reason to fork it per
+developer. Push it as described under "First run".
+
+What a developer gets: their own container, their own home volume, code-server
+in the browser, and `gh` already authenticated as them.
+
+### What actually isolates them
+
+Per-developer container and volume are the easy half. The three that matter:
+
+**Memory is a hard ceiling** (`memory` == `memory_swap`, default 4 GiB, max 16).
+A workspace that runs away is OOM-killed on its own account. Without this the
+host gets tight, earlyoom picks the *heaviest* process, and that is vLLM or a
+GPU job rather than the workspace that caused the problem. `memory_swap` is
+pinned equal to `memory` because a memory limit on its own is escapable through
+swap and this host runs zram.
+
+**CPU is a weight, not a cap** (`cpu_shares`). Contention degrades, it does not
+freeze, so a share is the right tool. If a hard cap is ever needed it is a
+`cpus` argument on the container.
+
+**Workspaces are on their own network.** `coder-workspaces` carries workspaces
+plus coderd, so `http://coder:7080` resolves for the agent. The control plane
+Postgres stays on `coder` alone and is unreachable from any workspace. The
+stock template put workspaces on the same network as the database.
+
+Two smaller ones, both fixed here and worth knowing because the stock template
+gets them wrong:
+
+- code-server binds `127.0.0.1:13337` explicitly. It runs `--auth none`, so a
+  0.0.0.0 bind would let any container on the workspace network open another
+  developer's IDE.
+- No `host.docker.internal` mapping. The stock template needs it because the
+  agent calls back to an access URL on the host; here the coder provider url is
+  already in-network, so the mapping bought nothing and would have handed every
+  workspace a route to every service on this box, vLLM and the lakehouse
+  included. If an agent ever fails to connect, that is the first thing to
+  restore.
+
+Not solved: the home volume has no disk quota, so it shares `/var/lib/docker`
+with everything else. A developer can still fill the disk.
+
+### GitHub inside the workspace
+
+`data "coder_external_auth" "github"` uses coderd's injected default GitHub app
+(provider id `github`, verified against the v2.36.0 binary, which carries no
+`primary-github` identifier). The developer authorises once from the workspace
+page; coderd holds the token and the agent injects it as `GH_TOKEN` /
+`GITHUB_TOKEN`. Nothing is written to the workspace disk and nothing is shared
+between developers. `gh auth setup-git` runs at startup so plain `git` uses it
+too.
+
+This is also the answer to giving the coding agent GitHub access. Coder Agents
+has no configurable toolset in this build, so the way to extend it is to put
+tools in the workspace and let it use the shell: `gh issue list` needs no tool
+schema and costs no context.
+
+### Applying changes
+
+The network split changes `docker-compose.yaml`, so it needs one
+
+```sh
+sudo docker compose --env-file .env up -d
+```
+
+which recreates coderd. State lives in Postgres and the named volumes, and
+restart behaviour is verified (see below), so this is safe. Terraform validates
+clean (`terraform validate` against v1.15.5, the version bundled in coderd).
+
 ## Secrets
 
 `.env` (mode 600, gitignored) holds `TS_AUTHKEY` and `POSTGRES_PASSWORD`.

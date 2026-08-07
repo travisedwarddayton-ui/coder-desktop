@@ -80,8 +80,12 @@ services:
       timeout: 5s
       retries: 10
       start_period: 60s
+    # coderd is the only service on both networks. Workspaces live on
+    # coder-workspaces and reach http://coder:7080 through this membership;
+    # they have no route to `database`, which stays on `coder` alone.
     networks:
       - coder
+      - coder-workspaces
 
   tailscale:
     image: tailscale/tailscale:latest
@@ -112,10 +116,17 @@ services:
       - coder
 
 networks:
+  # Control plane only: coderd, Postgres, the tailscale sidecar.
   coder:
-    # Explicit name (no compose project prefix) so the workspace template can
-    # attach workspace containers to this same network by literal name.
+    # Explicit name (no compose project prefix) so the template can refer to a
+    # literal name.
     name: coder
+  # Developer workspaces, plus coderd so agents can call home. Nothing else.
+  # Keeping the control plane database off this network is the difference
+  # between a workspace being isolated and a workspace being on the same LAN as
+  # the credential store.
+  coder-workspaces:
+    name: coder-workspaces
 
 volumes:
   coder-postgres:
