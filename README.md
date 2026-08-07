@@ -210,6 +210,58 @@ Reachable is not the same as configured. Since v2.34 provider config is stored
 in the database and set through the dashboard, not seeded from environment
 variables, so nothing is wired up until the admin account exists.
 
+### Making it the default for /agents
+
+Coder Agents takes its model from deployment-wide config, so one provider plus
+one starred model covers every user and every workspace, current and future.
+There is no per-workspace step and no template change.
+
+Verified against this deployment (v2.36.0):
+
+| Field | Value |
+|---|---|
+| Provider type | `openai-compat` |
+| Provider base URL | `http://host.docker.internal:8000/v1` |
+| API key | any placeholder; vLLM runs without `--api-key` and accepts any bearer |
+| Model identifier | `qwen3-30b` |
+| Context limit | `24576` (vLLM reports `max_model_len=24576`) |
+
+Tool calling was confirmed working against this vLLM from inside the coderd
+container, which matters because Coder Agents is a real agent loop, not a chat
+completion wrapper.
+
+Dashboard path: **Admin settings > AI > Providers**, then **Admin settings > AI
+> Models**, then the star icon to make it the default. Or run:
+
+```sh
+CODER_SESSION_TOKEN=... ./scripts/configure-local-llm.sh
+```
+
+The script is idempotent and fails closed. Because `CODER_DISABLE_PASSWORD_AUTH`
+is true, the token can only come from the browser at `/cli-auth`; there is no
+non-interactive way to mint one.
+
+State backing this: providers live in `ai_providers`, models in
+`chat_model_configs` (one partial unique index enforces a single
+`is_default`). The APIs are `/api/v2/ai/providers` and
+`/api/experimental/chats/models`.
+
+Two things still gate a working `/agents` beyond the model:
+
+- **At least one template must exist.** Agents picks a template by its
+  description and provisions the workspace itself. This deployment currently has
+  zero templates, so pushing `templates/docker` is a prerequisite, not a
+  nicety.
+- **Each user needs the `Coder Agents User` role**, granted per organization
+  under Admin settings > Organizations > Members > Roles.
+
+Unlicensed, `/api/v2/entitlements` reports `aibridge`, `managed_agent_limit` and
+`task_batch_actions` as `not_entitled`. The AI Gateway endpoints answer 403
+accordingly, while `/api/v2/ai/providers` and `/api/experimental/chats` answer
+401, which is auth rather than entitlement. Agents itself therefore appears to
+be Community, but that is inference from the gate behaviour, not a documented
+guarantee: the settling test is one real prompt.
+
 ## Secrets
 
 `.env` (mode 600, gitignored) holds `TS_AUTHKEY` and `POSTGRES_PASSWORD`.
