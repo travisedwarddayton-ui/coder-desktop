@@ -46,6 +46,12 @@ services:
       # off and path-based apps stay on. See README "Known limitation".
       CODER_WILDCARD_ACCESS_URL: ""
       CODER_TELEMETRY_ENABLE: "false"
+    # Stable name for the host, so Coder Agents can point at the local vLLM
+    # (qwen3-30b on host :8000) as an OpenAI-compatible provider without
+    # hardcoding the docker bridge gateway IP, which moves if the network is
+    # recreated. Base URL to use: http://host.docker.internal:8000/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # gid 125 == `docker` group on this host (getent group docker).
     # Required so coderd can provision workspace containers via the socket.
     group_add:
