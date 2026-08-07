@@ -399,10 +399,21 @@ The venv lives on the home volume, so it survives restarts and the download is
 paid once per workspace, not per start. The settings file is written only if
 absent, so a developer's own settings are never clobbered.
 
-Verified by starting the registered kernel through `jupyter_client` inside the
-workspace and executing `print(6*7)`, which returned `42`. ipykernel emits a
-warning about running over TCP without encryption; that traffic is loopback
-inside the workspace container, so it is noise here.
+A venv alone is not enough, and this is the failure that actually reached a
+developer. The kernel picker still lists the system interpreter as
+**Python 3.14.4**, and choosing it fails with "requires the ipykernel package"
+regardless of what the venv contains. Preselecting an interpreter is a hint, not
+a constraint. So the system interpreter gets a kernel too, via
+`pip install --break-system-packages ipykernel`, which as a non-root user lands
+in `~/.local` on the home volume and is therefore persistent rather than a
+system-wide change. `python.venvPath` is also set so the venv is discovered
+rather than merely named.
+
+Verified by starting **both** registered kernels through `jupyter_client` inside
+the workspace and executing `print(6*7)`: `dev` returned `42`, and `python3`
+returned `/usr/bin/python3` and `42`. Whichever the developer picks now works.
+ipykernel emits a warning about running over TCP without encryption; that
+traffic is loopback inside the workspace container, so it is noise here.
 
 For anything beyond Python, add it in the template startup script or bake a
 custom image. Baking is the better answer once this list grows: extensions,

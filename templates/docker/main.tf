@@ -130,6 +130,16 @@ resource "coder_agent" "main" {
         --name dev --display-name "Python (workspace venv)"
     fi
 
+    # Belt and braces. The kernel picker also offers the system interpreter as
+    # "Python 3.14.4", and picking it fails with "requires the ipykernel
+    # package" no matter what the venv contains. Rather than rely on the
+    # developer choosing correctly, give the system interpreter a kernel too.
+    # --break-system-packages is what PEP 668 requires here; as a non-root user
+    # it installs into ~/.local, which is on the home volume, so it persists
+    # and is not a system-wide change.
+    python3 -c "import ipykernel" 2>/dev/null || \
+      python3 -m pip install -q --break-system-packages ipykernel
+
     # Point the Python extension at that venv so the notebook kernel is
     # preselected rather than something the developer has to hunt for.
     # Written once: a developer's own settings are not clobbered on restart.
@@ -138,6 +148,8 @@ resource "coder_agent" "main" {
       cat > "$HOME/.local/share/code-server/User/settings.json" <<'JSONEOF'
     {
       "python.defaultInterpreterPath": "/home/coder/.venvs/dev/bin/python",
+      "python.venvPath": "/home/coder/.venvs",
+      "python.venvFolders": ["dev"],
       "python.terminal.activateEnvironment": true,
       "jupyter.askForKernelRestart": false
     }
